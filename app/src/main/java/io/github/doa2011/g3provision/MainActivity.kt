@@ -136,7 +136,7 @@ class MainActivity : Activity() {
                 setTextColor(0xffb26a00.toInt()); setPadding(0,16,0,8)
             }
             page.addView(TextView(this).apply {
-                text="OpenWrt /etc/hosts 将 newlifemulti.daikin-china.com.cn、newlifemulti-cdh.daikin-china.com.cn、newlifemulti-cdh-core.daikin-china.com.cn 解析到路由器 LAN IP；其他域名不变。访问这些域名时，路由器 TCP 443/8883 临时转发到手机 8443/18883。无需 G3 DHCP 租约或 STA MAC。"
+                text="OpenWrt /etc/hosts 将 newlifemulti.daikin-china.com.cn、newlifemulti-cdh.daikin-china.com.cn、newlifemulti-cdh-core.daikin-china.com.cn 解析到路由器 LAN IP；其他域名不变。访问这些域名时，路由器 TCP 443/8883 临时转发到手机 8443/18883。注意：该端口转发作用于 LAN 内所有访问路由器这两个端口的客户端，不限于 G3；DNS 映射仅影响这三个域名。无需 G3 DHCP 租约或 STA MAC。"
                 textSize=12f; setPadding(0,8,0,8)
             })
             page.addView(routerStatus)
