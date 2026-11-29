@@ -68,6 +68,9 @@ class MainActivity : Activity() {
     private var firmwareFile: java.io.File? = null
     private var firmwareSha256: String? = null
     private lateinit var output: TextView
+    private lateinit var diagnosticIp: EditText
+    private lateinit var diagnosticStatus: TextView
+    private var pendingDiagnosticArchive: ByteArray? = null
     private lateinit var networkLog: TextView
     private lateinit var accessLog: TextView
     private lateinit var migrationLog: TextView
@@ -182,9 +185,28 @@ class MainActivity : Activity() {
             page.addView(migrationLog)
         }
         run {
-            val page=createPage("diagnostics","诊断","总体操作日志与 MQTT 链路诊断。")
-            action(page,"打开 MQTT 链路诊断") { showMqttDiagnostics() }
-            output=TextView(this).apply { textSize=12f; setPadding(4,12,4,12) }
+            val page=createPage("diagnostics","诊断","通过手机 Wi-Fi / 局域网只读查询 G3；不需要 USB，不会触发升级、复位或恢复操作。")
+            page.addView(TextView(this).apply {
+                text="G3 当前局域网 IPv4 地址"
+                textSize=15f
+                setTypeface(typeface,android.graphics.Typeface.BOLD)
+            })
+            diagnosticIp=EditText(this).apply {
+                hint="例如 192.168.99.155"
+                inputType=android.text.InputType.TYPE_CLASS_PHONE
+                setText(getSharedPreferences("g3",0).getString("diagnostic_g3_ip","").orEmpty())
+            }
+            page.addView(diagnosticIp)
+            diagnosticStatus=TextView(this).apply {
+                text="尚未采集。建议先尝试只读状态查询；即使设备返回 503 或某接口不支持，也会记录到诊断文件。"
+                textSize=12f
+                setPadding(4,8,4,8)
+            }
+            page.addView(diagnosticStatus)
+            action(page,"只读采集 G3 当前状态") { collectG3Diagnostics() }
+            action(page,"导出完整故障诊断 ZIP") { exportG3Diagnostics() }
+            action(page,"打开 MQTT / 手机网络日志") { showMqttDiagnostics() }
+            output=TextView(this).apply { textSize=12f; setPadding(4,12,4,12); setTextIsSelectable(true) }
             page.addView(output)
         }
         val navigation=LinearLayout(this).apply {
@@ -741,6 +763,53 @@ class MainActivity : Activity() {
         refresh.run()
     }
 
+    private fun collectG3Diagnostics() {
+        val ip=diagnosticIp.text.toString().trim()
+        if(ip.isBlank()) {
+            diagnosticStatus.text="请先填写 G3 当前局域网 IPv4 地址。"
+            return
+        }
+        getSharedPreferences("g3",0).edit().putString("diagnostic_g3_ip",ip).apply()
+        diagnosticStatus.text="正在通过 Wi-Fi 查询 G3，只读操作中……"
+        output.text=""
+        Thread {
+            try {
+                val summary=G3ReadOnlyDiagnostics.collect(this,ip) { event ->
+                    runOnUiThread {
+                        diagnosticStatus.text=event
+                        output.append(event+"\\n")
+                    }
+                }
+                runOnUiThread {
+                    diagnosticStatus.text="采集完成。请点击「导出完整故障诊断 ZIP」并把 ZIP 上传到对话。"
+                    output.append("\\n"+summary)
+                    note("G3 只读诊断采集完成："+ip)
+                }
+            } catch(e:Exception) {
+                val message=e.javaClass.simpleName+": "+(e.message ?: "")
+                MigrationDiagnostics.append(this,"G3 diagnostics FAILED "+message)
+                runOnUiThread {
+                    diagnosticStatus.text="采集失败："+message
+                    output.append("\\n采集失败："+message)
+                }
+            }
+        }.start()
+    }
+
+    private fun exportG3Diagnostics() {
+        try {
+            pendingDiagnosticArchive=G3ReadOnlyDiagnostics.createArchive(this)
+            val intent=android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                .setType("application/zip")
+                .putExtra(android.content.Intent.EXTRA_TITLE,"g3-mcu-failure-diagnostics.zip")
+            startActivityForResult(intent,303)
+        } catch(e:Exception) {
+            pendingDiagnosticArchive=null
+            diagnosticStatus.text="生成诊断包失败："+(e.message ?: e.javaClass.simpleName)
+        }
+    }
+
     private fun renderGatewayAcks() {
         if (!::gatewayAckPanel.isInitialized) return
         val acks=getSharedPreferences("g3",0).getStringSet("gateway_acks",emptySet()) ?: emptySet()
@@ -896,6 +965,21 @@ class MainActivity : Activity() {
                     note("MQTT TXT 导出成功")
                 } catch (e: Exception) {
                     note("MQTT TXT 导出失败：" + e.javaClass.simpleName)
+                }
+            }
+            return
+        }
+        if (requestCode == 303) {
+            val archive=pendingDiagnosticArchive
+            pendingDiagnosticArchive=null
+            if(resultCode==RESULT_OK && data?.data!=null && archive!=null) {
+                try {
+                    requireNotNull(contentResolver.openOutputStream(data.data!!,"wt")).use { it.write(archive) }
+                    MigrationDiagnostics.append(this,"Diagnostic ZIP exported bytes=${archive.size} sha256=${G3ReadOnlyDiagnostics.sha256(archive)}")
+                    if(::diagnosticStatus.isInitialized) diagnosticStatus.text="诊断 ZIP 导出成功。请将 g3-mcu-failure-diagnostics.zip 上传到对话。"
+                    note("完整 G3 故障诊断 ZIP 导出成功")
+                } catch(e:Exception) {
+                    if(::diagnosticStatus.isInitialized) diagnosticStatus.text="导出失败："+(e.message ?: e.javaClass.simpleName)
                 }
             }
             return
