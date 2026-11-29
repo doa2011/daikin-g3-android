@@ -13,18 +13,19 @@ Android application for the factory SENSOR3 G3 migration workflow.
 
 ## Network topology
 
-The phone is the TLS service host; the OpenWrt router provides the virtual service address.
+Use two separate addresses:
 
-1. The Android app reads the phone's current Wi-Fi IPv4 address. The upstream-compatible self-signed certificate uses that **phone IP** as its IP SAN and includes all three upstream DNS names as DNS SANs.
-2. OpenWrt adds a session-marked block to `/etc/hosts`, mapping only these names to the router LAN IP:
-   - `newlifemulti.daikin-china.com.cn`
-   - `newlifemulti-cdh.daikin-china.com.cn`
-   - `newlifemulti-cdh-core.daikin-china.com.cn`
-3. OpenWrt dnsmasq answers those names locally. DHCP configuration is not changed; the G3 must use the router's DNS resolver for these host overrides to apply.
-4. Session-owned firewall redirects send router-LAN TCP 443 to phone TCP 8443 and TCP 8883 to phone TCP 18883. These redirects are **global for LAN clients addressing the router IP and those ports**, not restricted to G3. The three hosts entries scope the intended domain-based traffic; other DNS names are unchanged.
-5. Cleanup removes only the session's marked hosts block and the two UCI firewall sections after verifying their owner marker. It does not restore or overwrite unrelated hosts/firewall edits and does not modify DHCP.
+1. **Virtual service IP**: normally the OpenWrt router LAN IP. This is the address entered into BLE provisioning and used as the HTTPS origin. DNS overrides for the three upstream Daikin hostnames should resolve to this IP.
+2. **Android phone IP**: the phone's stable Wi-Fi DHCP address. The phone listens on TCP 8443 (HTTPS) and 8883 (MQTT TLS).
 
-The phone IP in the certificate is intentionally different from the router IP in `/etc/hosts`. The HTTPS origin advertised to the device uses the primary upstream DNS name so TLS hostname validation matches the DNS SAN while the name resolves to the router and is forwarded to the phone.
+Configure OpenWrt DNAT/port forwarding, restricted to the G3 device where possible:
+
+- virtual service IP TCP 443 -> Android phone IP TCP 8443
+- virtual service IP TCP 8883 -> Android phone IP TCP 8883
+
+The Android app cannot normally bind privileged TCP 443, but TCP 8443 and 8883 are unprivileged. Keep the phone on the same LAN, reserve its DHCP lease, and prevent battery optimization from stopping the foreground service.
+
+Use the G3 Wi-Fi STA MAC from the router's DHCP lease; do not assume it equals the BLE MAC. The virtual gateway MAC remains a separate setting.
 
 ## Build
 
