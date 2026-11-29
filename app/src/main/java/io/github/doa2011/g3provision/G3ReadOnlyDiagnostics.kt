@@ -32,8 +32,7 @@ internal object G3ReadOnlyDiagnostics {
         val host = address.trim()
         require(privateIpv4(host)) { "请输入 G3 当前局域网 IPv4 地址，例如 192.168.99.155" }
         require(username.isNotBlank()) { "请输入 G3 管理用户名（默认 admin）" }
-        require(password.isNotEmpty()) { "请输入 G3 网页管理密码；如果设备未设置管理密码，请留空并使用无密码访问模式" }
-        val authorization = "Basic " + android.util.Base64.encodeToString("$username:$password".toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val authorization = if (password.isEmpty()) null else "Basic " + android.util.Base64.encodeToString("$username:$password".toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
         val baseUrl = "http://$host"
         val file = File(context.filesDir, "g3-device-diagnostics.jsonl")
         file.parentFile?.mkdirs()
@@ -52,14 +51,14 @@ internal object G3ReadOnlyDiagnostics {
             .put("time", System.currentTimeMillis())
             .put("target", host)
             .put("auth_user", username)
-            .put("auth_method", "HTTP Basic")
+            .put("auth_method", if (authorization == null) "none (password not configured)" else "HTTP Basic")
             .put("queries", actions.size)
             .put("file", file.name)
         MigrationDiagnostics.append(context, "G3 read-only diagnostics completed target=$host queries=${actions.size}")
         return summary.toString(2)
     }
 
-    private fun query(baseUrl: String, action: String, authorization: String): JSONObject {
+    private fun query(baseUrl: String, action: String, authorization: String?): JSONObject {
         val record = JSONObject()
             .put("time", System.currentTimeMillis())
             .put("action", action)
@@ -76,7 +75,7 @@ internal object G3ReadOnlyDiagnostics {
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/msgpack")
                 connection.setRequestProperty("Accept", "application/msgpack")
-                connection.setRequestProperty("Authorization", authorization)
+                if (authorization != null) connection.setRequestProperty("Authorization", authorization)
                 connection.setFixedLengthStreamingMode(body.size)
                 connection.outputStream.use { it.write(body) }
                 val status = connection.responseCode
@@ -141,6 +140,8 @@ internal object G3ReadOnlyDiagnostics {
         return p[0] == 10 || (p[0] == 192 && p[1] == 168) || (p[0] == 172 && p[1] in 16..31)
     }
 
+    private fun prefsHasAuth(context: Context): Boolean = context.getSharedPreferences("g3", Context.MODE_PRIVATE).getBoolean("diagnostic_auth_used", false)
+
     fun createArchive(context: Context): ByteArray {
         val output = ByteArrayOutputStream()
         ZipOutputStream(output).use { zip ->
@@ -163,7 +164,7 @@ internal object G3ReadOnlyDiagnostics {
                 appendLine("Package: ${context.packageName}")
                 appendLine("App version: ${try { context.packageManager.getPackageInfo(context.packageName, 0).versionName } catch (_: Exception) { "unknown" }}")
                 appendLine("Device diagnostics are read-only HTTP/MessagePack queries over Wi-Fi/LAN.")
-                appendLine("HTTP authentication: Basic; username only is included, password is never stored in the archive.")
+                appendLine("HTTP authentication: ${if (prefsHasAuth(context)) "Basic" else "none"}; username only is included, password is never stored in the archive.")
                 appendLine("No USB/serial access was used.")
                 appendLine("This is the side-by-side .debug package; the previous migration app remains installed with its private files.")
                 appendLine("To export legacy app MQTT/network logs: open the old migration app > 诊断 > 打开 MQTT 链路诊断 > 导出. Do not uninstall the old app.")
