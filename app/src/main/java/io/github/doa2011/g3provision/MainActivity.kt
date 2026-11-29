@@ -185,7 +185,7 @@ class MainActivity : Activity() {
             page.addView(migrationLog)
         }
         run {
-            val page=createPage("diagnostics","诊断","通过手机 Wi-Fi / 局域网只读查询 G3；不需要 USB，不会触发升级、复位或恢复操作。")
+            val page=createPage("diagnostics","诊断","通过手机 Wi-Fi / 局域网只读查询 G3；不需要 USB，不会触发升级、复位或恢复操作。新版与旧迁移 App 并存，请不要卸载旧版。")
             page.addView(TextView(this).apply {
                 text="G3 当前局域网 IPv4 地址"
                 textSize=15f
