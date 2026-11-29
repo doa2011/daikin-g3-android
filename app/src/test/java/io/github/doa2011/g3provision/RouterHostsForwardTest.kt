@@ -22,7 +22,6 @@ class RouterHostsForwardTest {
         assertFalse(script.contains("src_ip="))
         assertTrue(script.contains("nft -a list ruleset"))
         assertTrue(script.contains("iptables-save -t nat"))
-        assertTrue(script.contains("cleanup.rules"))
         assertTrue(script.contains("nslookup"))
         assertTrue(script.contains("trap rollback EXIT HUP INT TERM"))
     }
@@ -37,6 +36,7 @@ class RouterHostsForwardTest {
         assertTrue(script.contains("awk"))
         assertTrue(script.contains("nft -a list ruleset"))
         assertTrue(script.contains("iptables-save -t nat"))
+        assertTrue(script.contains("cleanup.rules"))
         assertTrue(script.contains("trap rollback EXIT HUP INT TERM"))
     }
 

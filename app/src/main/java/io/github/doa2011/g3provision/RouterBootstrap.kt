@@ -239,6 +239,17 @@ uci commit firewall
 ! uci -q get firewall.${'$'}MQTT >/dev/null 2>&1
 ! grep -Fq "BEGIN G3MIG-${'$'}ID" /etc/hosts
 ! grep -Fq "END G3MIG-${'$'}ID" /etc/hosts
+if command -v fw4 >/dev/null 2>&1; then
+  nft -a list ruleset > "${'$'}RULES"
+  ! grep -Fq 'G3 migration HTTPS' "${'$'}RULES"
+  ! grep -Fq 'G3 migration MQTT TLS' "${'$'}RULES"
+elif command -v fw3 >/dev/null 2>&1; then
+  iptables-save -t nat > "${'$'}RULES"
+  ! grep -Fq 'G3 migration HTTPS' "${'$'}RULES"
+  ! grep -Fq 'G3 migration MQTT TLS' "${'$'}RULES"
+else
+  echo 'Neither fw3 nor fw4 is available' >&2; exit 70
+fi
 rm -f "${'$'}SESSION" "/root/g3-migration-${'$'}ID.firewall.bak" "/root/g3-migration-${'$'}ID.hosts.bak" "/tmp/g3mig-${'$'}ID.nft" "/tmp/g3mig-${'$'}ID.iptables"
 trap - EXIT HUP INT TERM
 rm -f "${'$'}FWROLL" "${'$'}HOSTROLL" "${'$'}RULES"
