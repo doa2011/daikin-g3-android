@@ -15,7 +15,7 @@ class RouterHostsForwardTest {
         assertTrue(script.contains("dest_port=8443"))
         assertTrue(script.contains("src_dport=8883"))
         assertTrue(script.contains("dest_port=18883"))
-        assertTrue(script.contains("dest_ip=\"\${'$'}PHONE\""))
+        assertTrue(script.contains("dest_ip=\"\$PHONE\""))
         assertFalse(script.contains("uci set dhcp."))
         assertFalse(script.contains("src_ip="))
         assertTrue(script.contains("nft -a list ruleset"))
@@ -26,11 +26,11 @@ class RouterHostsForwardTest {
 
     @Test fun cleanupRemovesOnlySessionMarkerAndOwnedRules() {
         val script = RouterBootstrap.cleanupScript(id)
-        assertTrue(script.contains("# BEGIN G3MIG-\${'$'}ID"))
-        assertTrue(script.contains("# END G3MIG-\${'$'}ID"))
+        assertTrue(script.contains("# BEGIN G3MIG-\$ID"))
+        assertTrue(script.contains("# END G3MIG-\$ID"))
         assertTrue(script.contains("g3mig_owner"))
-        assertTrue(script.contains("uci -q delete firewall.\${'$'}HTTPS"))
-        assertTrue(script.contains("uci -q delete firewall.\${'$'}MQTT"))
+        assertTrue(script.contains("uci -q delete firewall.\$HTTPS"))
+        assertTrue(script.contains("uci -q delete firewall.\$MQTT"))
         assertTrue(script.contains("awk"))
         assertTrue(script.contains("trap rollback EXIT HUP INT TERM"))
     }

@@ -166,7 +166,7 @@ class MainActivity : Activity() {
         }
         run {
             val page=createPage("migration","迁移","发送 ESP32 / MCU 固件，并观察网关应答状态。")
-            action(page,"启动手机本地迁移服务（DNS / HTTPS / MQTT TLS）") { startLocalHttps() }
+            action(page,"启动手机本地迁移服务（HTTPS / MQTT TLS）") { startLocalHttps() }
             action(page,"发送 OTA（ESP32 固件）") { triggerOta() }
             action(page,"发送 MCU 固件") { showMcuUpgradeStatus() }
             action(page,"高级") { showMigrationAdvanced() }
@@ -243,7 +243,7 @@ class MainActivity : Activity() {
                 MigrationDiagnostics.append(this, "SSH operation=prepare OK")
                 routerSessionId = result.sessionId
                 getSharedPreferences("g3_router", MODE_PRIVATE).edit().putString("session_id", result.sessionId).apply()
-                runOnUiThread { routerStatus.text="● 大金三个域名定向转发已开启（临时会话）"; routerStatus.setTextColor(0xff137333.toInt()) }
+                runOnUiThread { routerStatus.text="● 大金 hosts 映射及端口转发已开启（临时会话）"; routerStatus.setTextColor(0xff137333.toInt()) }
                 note("OpenWrt hosts 域名映射及临时端口转发已启用。三个大金域名解析到路由器 LAN IP；TCP 443/8883 转发到手机 8443/18883。未修改 DHCP 配置，无需 G3 DHCP 识别。\\n会话 ID：" + result.sessionId + "\\n" + result.output + "\\n注意：访问路由器虚拟 IP 的 443/8883 会进入本次迁移服务。")
             } catch (e: Exception) {
                 MigrationDiagnostics.append(this, "SSH operation=prepare ERROR type=${e.javaClass.simpleName}")
@@ -267,8 +267,8 @@ class MainActivity : Activity() {
                 MigrationDiagnostics.append(this, "SSH operation=cleanup OK")
                 routerSessionId = null
                 getSharedPreferences("g3_router", MODE_PRIVATE).edit().remove("session_id").apply()
-                runOnUiThread { routerStatus.text="● 大金域名定向转发已清理"; routerStatus.setTextColor(0xffb26a00.toInt()) }
-                note("本次 OpenWrt 会话已由路由器核验清理。\\n" + result.output)
+                runOnUiThread { routerStatus.text="● 大金 hosts 映射及端口转发已清理"; routerStatus.setTextColor(0xffb26a00.toInt()) }
+                note("本次 OpenWrt hosts 映射与端口转发已由路由器核验清理。\\n" + result.output)
             } catch (e: Exception) { MigrationDiagnostics.append(this, "SSH operation=cleanup ERROR type=${e.javaClass.simpleName}"); note("清理失败，保留会话 ID 供重试：" + (e.message ?: e.javaClass.simpleName)) }
         }.start()
     }

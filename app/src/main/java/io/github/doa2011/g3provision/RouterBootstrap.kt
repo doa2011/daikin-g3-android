@@ -12,7 +12,7 @@ import java.util.UUID
 import java.net.InetSocketAddress
 import java.net.Socket
 
-/** Two-phase OpenWrt setup: stage inert rules before Wi-Fi provisioning, bind after DHCP. */
+/** OpenWrt session: three hosts overrides plus temporary LAN TCP 443/8883 DNAT, with exact cleanup. */
 object RouterBootstrap {
     data class Result(val output: String, val sessionId: String = "", val hostFingerprint: String = "")
 
