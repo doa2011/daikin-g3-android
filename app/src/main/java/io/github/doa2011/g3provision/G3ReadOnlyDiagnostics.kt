@@ -28,16 +28,19 @@ internal object G3ReadOnlyDiagnostics {
         "screen.diagnostics.get"
     )
 
-    fun collect(context: Context, address: String, progress: (String) -> Unit): String {
+    fun collect(context: Context, address: String, username: String, password: String, progress: (String) -> Unit): String {
         val host = address.trim()
         require(privateIpv4(host)) { "请输入 G3 当前局域网 IPv4 地址，例如 192.168.99.155" }
+        require(username.isNotBlank()) { "请输入 G3 管理用户名（默认 admin）" }
+        require(password.isNotEmpty()) { "请输入 G3 网页管理密码；如果设备未设置管理密码，请留空并使用无密码访问模式" }
+        val authorization = "Basic " + android.util.Base64.encodeToString("$username:$password".toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
         val baseUrl = "http://$host"
         val file = File(context.filesDir, "g3-device-diagnostics.jsonl")
         file.parentFile?.mkdirs()
         file.writeText("")
         actions.forEach { action ->
             progress("只读查询 $action")
-            val record = query(baseUrl, action)
+            val record = query(baseUrl, action, authorization)
             synchronized(file) {
                 file.appendText(record.toString() + "\n")
             }
@@ -48,13 +51,15 @@ internal object G3ReadOnlyDiagnostics {
         val summary = JSONObject()
             .put("time", System.currentTimeMillis())
             .put("target", host)
+            .put("auth_user", username)
+            .put("auth_method", "HTTP Basic")
             .put("queries", actions.size)
             .put("file", file.name)
         MigrationDiagnostics.append(context, "G3 read-only diagnostics completed target=$host queries=${actions.size}")
         return summary.toString(2)
     }
 
-    private fun query(baseUrl: String, action: String): JSONObject {
+    private fun query(baseUrl: String, action: String, authorization: String): JSONObject {
         val record = JSONObject()
             .put("time", System.currentTimeMillis())
             .put("action", action)
@@ -71,6 +76,7 @@ internal object G3ReadOnlyDiagnostics {
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/msgpack")
                 connection.setRequestProperty("Accept", "application/msgpack")
+                connection.setRequestProperty("Authorization", authorization)
                 connection.setFixedLengthStreamingMode(body.size)
                 connection.outputStream.use { it.write(body) }
                 val status = connection.responseCode
@@ -91,7 +97,8 @@ internal object G3ReadOnlyDiagnostics {
                     }
                 } else {
                     val bodyText = bytes.toString(Charsets.UTF_8).take(12000)
-                    record.put("result", if (status == 404) "http_not_found" else if (status == 503) "busy" else "http_error")
+                    record.put("result", if (status == 401) "unauthorized" else if (status == 403) "forbidden" else if (status == 404) "http_not_found" else if (status == 503) "busy" else "http_error")
+                    if (status == 401 || status == 403) record.put("hint", "认证失败或权限不足。确认用户名为 admin，并填写设备网页管理密码。密码不会写入日志或导出包。")
                     record.put("body_text", bodyText)
                     if (bytes.isNotEmpty()) record.put("body_base64", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
                     if (status == 503 && attempt < 2) {
@@ -156,6 +163,7 @@ internal object G3ReadOnlyDiagnostics {
                 appendLine("Package: ${context.packageName}")
                 appendLine("App version: ${try { context.packageManager.getPackageInfo(context.packageName, 0).versionName } catch (_: Exception) { "unknown" }}")
                 appendLine("Device diagnostics are read-only HTTP/MessagePack queries over Wi-Fi/LAN.")
+                appendLine("HTTP authentication: Basic; username only is included, password is never stored in the archive.")
                 appendLine("No USB/serial access was used.")
                 appendLine("This is the side-by-side .debug package; the previous migration app remains installed with its private files.")
                 appendLine("To export legacy app MQTT/network logs: open the old migration app > 诊断 > 打开 MQTT 链路诊断 > 导出. Do not uninstall the old app.")
