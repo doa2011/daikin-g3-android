@@ -150,22 +150,26 @@ class G3TlsIdentity(private val service:Service) {
     private val caPem=File(dir,"root-ca.pem")
     private val serverPem=File(dir,"server.pem")
     private val serverP12=File(dir,"identity.p12")
-    private val caP12=File(dir,"root-ca.p12")
     private val hostFile=File(dir,"certificate-host.txt")
     private val formatFile=File(dir,"identity-format.txt")
     private val pass=("g3-"+service.packageName+"-private").toCharArray()
-    private val formatVersion="3"
+    private val formatVersion="4"
+    private val domains=listOf(
+        "newlifemulti.daikin-china.com.cn",
+        "newlifemulti-cdh.daikin-china.com.cn",
+        "newlifemulti-cdh-core.daikin-china.com.cn"
+    )
     data class Result(val ca:ByteArray,val ssl:SSLContext,val keyStorePath:String,val keyStorePassword:String)
 
-    fun load(host:String):Result {
+    fun load(serviceIp:String):Result {
+        require(isIpv4(serviceIp)) { "证书地址必须是手机的 LAN IPv4 地址" }
         if(Security.getProvider("BC")==null)Security.addProvider(BouncyCastleProvider())
+        val identityMatches=hostFile.exists() && hostFile.readText().trim()==serviceIp
         if(!caPem.exists()||!serverPem.exists()||!serverP12.exists()||
-            !hostFile.exists()||!formatFile.exists()||formatFile.readText().trim()!=formatVersion) {
-            create(host)
+            !formatFile.exists()||formatFile.readText().trim()!=formatVersion||!identityMatches) {
+            create(serviceIp)
         }
-        require(hostFile.readText().trim()==host) {
-            "手机 IP 已变化；请固定 DHCP 地址，或在重新配网前重新生成本地证书身份"
-        }
+        require(hostFile.readText().trim()==serviceIp) { "证书 IP SAN 与当前手机 LAN IP 不一致" }
         val ks=KeyStore.getInstance("PKCS12")
         serverP12.inputStream().use{ks.load(it,pass)}
         val cert=ks.getCertificate("g3-server") as X509Certificate
@@ -175,7 +179,13 @@ class G3TlsIdentity(private val service:Service) {
         cert.verify(cert.publicKey)
         require(listOf(0,2,5,6).all { cert.keyUsage?.getOrNull(it)==true }) { "G3 证书 KeyUsage 不完整" }
         require(cert.extendedKeyUsage?.contains(KeyPurposeId.id_kp_serverAuth.id)==true) { "G3 证书缺少 serverAuth" }
-        require(cert.subjectAlternativeNames?.any { it.size>=2 && it[0]==7 && it[1]==host }==true) { "G3 证书 SAN 与服务 IP 不匹配" }
+        val sans=cert.subjectAlternativeNames.orEmpty()
+        require(domains.all { domain -> sans.any { it.size>=2 && it[0]==2 && it[1]==domain } }) {
+            "G3 证书缺少上游域名 SAN"
+        }
+        require(sans.any { it.size>=2 && it[0]==7 && it[1]==serviceIp }) {
+            "G3 证书 IP SAN 必须是手机 LAN IP"
+        }
         val factory=java.security.cert.CertificateFactory.getInstance("X.509")
         for(file in listOf(caPem,serverPem)) {
             val exported=file.inputStream().use { factory.generateCertificate(it) }
@@ -188,11 +198,10 @@ class G3TlsIdentity(private val service:Service) {
         return Result(caPem.readBytes(),ssl,serverP12.absolutePath,String(pass))
     }
 
-    private fun create(host:String) {
-        val hostIp=java.net.InetAddress.getByName(host).hostAddress
+    private fun create(serviceIp:String) {
         val now=System.currentTimeMillis()
         val notBefore=Date(now-300000)
-        val serverName=X500Name("CN=newlifemulti.daikin-china.com.cn")
+        val serverName=X500Name("CN=${domains.first()}")
         val kg=KeyPairGenerator.getInstance("RSA")
         kg.initialize(2048,SecureRandom())
         val pair=kg.generateKeyPair()
@@ -200,30 +209,42 @@ class G3TlsIdentity(private val service:Service) {
             serverName,BigInteger(159,SecureRandom()).add(BigInteger.ONE),notBefore,Date(now+30L*86400000),
             serverName,pair.public)
         builder.addExtension(Extension.basicConstraints,true,BasicConstraints(true))
-        builder.addExtension(Extension.keyUsage,true,KeyUsage(KeyUsage.digitalSignature or KeyUsage.keyEncipherment or KeyUsage.keyCertSign or KeyUsage.cRLSign))
+        builder.addExtension(Extension.keyUsage,true,KeyUsage(
+            KeyUsage.digitalSignature or KeyUsage.keyEncipherment or KeyUsage.keyCertSign or KeyUsage.cRLSign))
         builder.addExtension(Extension.extendedKeyUsage,false,ExtendedKeyUsage(KeyPurposeId.id_kp_serverAuth))
-        builder.addExtension(Extension.subjectKeyIdentifier,false,org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils().createSubjectKeyIdentifier(pair.public))
-        builder.addExtension(Extension.subjectAlternativeName,false,GeneralNames(arrayOf(
-            GeneralName(GeneralName.dNSName,"newlifemulti.daikin-china.com.cn"),
-            GeneralName(GeneralName.dNSName,"newlifemulti-cdh.daikin-china.com.cn"),
-            GeneralName(GeneralName.dNSName,"newlifemulti-cdh-core.daikin-china.com.cn"),
-            GeneralName(GeneralName.iPAddress,hostIp))))
+        builder.addExtension(Extension.subjectAlternativeName,false,GeneralNames(
+            (domains.map { GeneralName(GeneralName.dNSName,it) } +
+                GeneralName(GeneralName.iPAddress,serviceIp)).toTypedArray()))
         val cert=JcaX509CertificateConverter().setProvider("BC").getCertificate(
             builder.build(JcaContentSignerBuilder("SHA256withRSA").setProvider("BC").build(pair.private)))
         cert.verify(pair.public)
         val serverStore=KeyStore.getInstance("PKCS12")
         serverStore.load(null,pass)
         serverStore.setKeyEntry("g3-server",pair.private,pass,arrayOf(cert))
-        serverP12.outputStream().use{serverStore.store(it,pass)}
-        caP12.delete()
-
+        val p12Tmp=File(dir,"identity.p12.tmp")
+        p12Tmp.outputStream().use{serverStore.store(it,pass)}
         fun pem(cert:X509Certificate)= "-----BEGIN CERTIFICATE-----\n"+
             Base64.getMimeEncoder(64,byteArrayOf(10)).encodeToString(cert.encoded)+
             "\n-----END CERTIFICATE-----\n"
-        caPem.writeText(pem(cert))
-        serverPem.writeText(pem(cert))
-        hostFile.writeText(host)
-        formatFile.writeText(formatVersion)
+        val pemText=pem(cert)
+        val caTmp=File(dir,"root-ca.pem.tmp").apply{writeText(pemText)}
+        val serverTmp=File(dir,"server.pem.tmp").apply{writeText(pemText)}
+        val hostTmp=File(dir,"certificate-host.txt.tmp").apply{writeText(serviceIp)}
+        val formatTmp=File(dir,"identity-format.txt.tmp").apply{writeText(formatVersion)}
+        fun replace(tmp:File,target:File) {
+            if(target.exists()) check(target.delete()) { "无法替换证书文件：${target.name}" }
+            check(tmp.renameTo(target)) { "无法提交证书文件：${target.name}" }
+        }
+        replace(p12Tmp,serverP12)
+        replace(caTmp,caPem)
+        replace(serverTmp,serverPem)
+        replace(hostTmp,hostFile)
+        replace(formatTmp,formatFile)
+    }
+
+    private fun isIpv4(value:String):Boolean {
+        val parts=value.split(".")
+        return parts.size==4 && parts.all { it.matches(Regex("0|[1-9][0-9]{0,2}")) && it.toInt() in 0..255 }
     }
 }
 
@@ -239,7 +260,7 @@ class G3MigrationService:Service() {
     override fun onStartCommand(i:Intent?,flags:Int,startId:Int):Int {
         val channel="g3-local-migration"
         getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(channel,"G3 迁移服务",NotificationManager.IMPORTANCE_LOW))
-        val n=Notification.Builder(this,channel).setSmallIcon(android.R.drawable.stat_sys_upload).setContentTitle("G3 本地 HTTPS 服务").setContentText("DNS ${MigrationPorts.DNS} + HTTPS ${MigrationPorts.HTTPS} + MQTT TLS ${MigrationPorts.MQTT_TLS}").setOngoing(true).build()
+        val n=Notification.Builder(this,channel).setSmallIcon(android.R.drawable.stat_sys_upload).setContentTitle("G3 本地迁移服务").setContentText("HTTPS ${MigrationPorts.HTTPS} + MQTT TLS ${MigrationPorts.MQTT_TLS}").setOngoing(true).build()
         startForeground(41,n)
         if (i?.getBooleanExtra(EXTRA_TRIGGER_OTA,false)==true) {
             val version=i.getStringExtra(EXTRA_VERSION).orEmpty()
@@ -260,9 +281,11 @@ class G3MigrationService:Service() {
             require(Regex("[0-9A-F]{12}").matches(mac)){"请输入 G3 Wi-Fi STA MAC"}
             val origin=i?.getStringExtra(EXTRA_ORIGIN)?: ""
             require(origin.startsWith("https://")){"origin 必须为 https:// 开头"}
-            val host=java.net.URI(origin).host ?: throw IllegalArgumentException("origin host invalid")
-            require(host.split('.').size == 4 && host.split('.').all { it.matches(Regex("0|[1-9][0-9]{0,2}")) && it.toInt() in 0..255 }) { "虚拟服务地址必须为路由器 IPv4" }
-            val id=G3TlsIdentity(this).load(host)
+            val originHost=java.net.URI(origin).host ?: throw IllegalArgumentException("origin host invalid")
+            require(originHost=="newlifemulti.daikin-china.com.cn") { "HTTPS origin 必须使用上游域名，以匹配证书 DNS SAN" }
+            val serviceIp=i?.getStringExtra(EXTRA_PHONE_IP).orEmpty()
+            require(serviceIp.split('.').size==4 && serviceIp.split('.').all { it.matches(Regex("0|[1-9][0-9]{0,2}")) && it.toInt() in 0..255 }) { "证书地址必须是手机 LAN IPv4" }
+            val id=G3TlsIdentity(this).load(serviceIp)
             val firmwarePath=i?.getStringExtra(EXTRA_FIRMWARE_PATH).orEmpty()
             val version=i?.getStringExtra(EXTRA_VERSION).orEmpty()
             firmware=if(firmwarePath.isNotBlank()) G3FirmwareValidator.load(File(firmwarePath),version,i?.getStringExtra(EXTRA_FIRMWARE_SHA256)) else null
@@ -270,8 +293,7 @@ class G3MigrationService:Service() {
             val gateway=(i?.getStringExtra(EXTRA_GATEWAY)?:"020000000001").replace(":","").replace("-","").uppercase()
             require(Regex("[0-9A-F]{12}").matches(gateway)){"虚拟网关 MAC 无效"}
             broker?.stop();getSharedPreferences("g3",0).edit().putStringSet("gateway_acks", emptySet()).apply();broker=G3MqttBroker(mac,gateway,id.ssl, onAckState = { topics -> getSharedPreferences("g3",0).edit().putStringSet("gateway_acks", HashSet(topics)).apply() }, onDiagnostic = { line -> appendMqttDiagnostic(line) });broker?.start()
-            dns=DnsRedirectServer(host,host, onDiagnostic = { appendMqttDiagnostic(it) }).also { it.start() }
-            getSharedPreferences("g3",0).edit().putString("service_state","DNS TCP/UDP ${MigrationPorts.DNS} + HTTPS ${MigrationPorts.HTTPS} + MQTT TLS ${MigrationPorts.MQTT_TLS} running").apply()
+            getSharedPreferences("g3",0).edit().putString("service_state","HTTPS ${MigrationPorts.HTTPS} + MQTT TLS ${MigrationPorts.MQTT_TLS} running; DNS provided by OpenWrt hosts").apply()
         } catch(e:Exception) {
             stopNetworkServices()
             releaseLocks()
@@ -296,6 +318,7 @@ class G3MigrationService:Service() {
     companion object {
         const val EXTRA_MAC="g3_device_mac"
         const val EXTRA_ORIGIN="g3_origin"
+        const val EXTRA_PHONE_IP="g3_phone_ip"
         const val EXTRA_GATEWAY="g3_gateway"
         const val EXTRA_FIRMWARE_PATH="g3_firmware_path"
         const val EXTRA_FIRMWARE_SHA256="g3_firmware_sha256"

@@ -188,6 +188,7 @@ SESSION="/root/g3-migration-${'$'}ID.session"
 FWROLL="/tmp/g3-migration-${'$'}ID.firewall.cleanup"
 HOSTROLL="/tmp/g3-migration-${'$'}ID.hosts.cleanup"
 HOSTTMP="/etc/hosts.g3mig-${'$'}ID.cleanup.tmp"
+RULES="/tmp/g3mig-${'$'}ID.cleanup.rules"
 MARK_BEGIN="# BEGIN G3MIG-${'$'}ID"
 MARK_END="# END G3MIG-${'$'}ID"
 [ -z "$(uci changes firewall)" ] || { echo 'Firewall has pending UCI changes' >&2; exit 62; }
@@ -217,7 +218,7 @@ rollback() {
     /etc/init.d/firewall reload || true
     /etc/init.d/dnsmasq restart || true
   fi
-  rm -f "${'$'}FWROLL" "${'$'}HOSTROLL" "${'$'}HOSTTMP"
+  rm -f "${'$'}FWROLL" "${'$'}HOSTROLL" "${'$'}HOSTTMP" "${'$'}RULES"
   exit "${'$'}rc"
 }
 trap rollback EXIT HUP INT TERM
@@ -238,20 +239,9 @@ uci commit firewall
 ! uci -q get firewall.${'$'}MQTT >/dev/null 2>&1
 ! grep -Fq "BEGIN G3MIG-${'$'}ID" /etc/hosts
 ! grep -Fq "END G3MIG-${'$'}ID" /etc/hosts
-if command -v fw4 >/dev/null 2>&1; then
-  nft -a list ruleset > "${'$'}FWROLL"
-  ! grep -Fq 'G3 migration HTTPS' "${'$'}FWROLL"
-  ! grep -Fq 'G3 migration MQTT TLS' "${'$'}FWROLL"
-elif command -v fw3 >/dev/null 2>&1; then
-  iptables-save -t nat > "${'$'}FWROLL"
-  ! grep -Fq 'G3 migration HTTPS' "${'$'}FWROLL"
-  ! grep -Fq 'G3 migration MQTT TLS' "${'$'}FWROLL"
-else
-  echo 'Neither fw3 nor fw4 is available' >&2; exit 70
-fi
 rm -f "${'$'}SESSION" "/root/g3-migration-${'$'}ID.firewall.bak" "/root/g3-migration-${'$'}ID.hosts.bak" "/tmp/g3mig-${'$'}ID.nft" "/tmp/g3mig-${'$'}ID.iptables"
 trap - EXIT HUP INT TERM
-rm -f "${'$'}FWROLL" "${'$'}HOSTROLL"
+rm -f "${'$'}FWROLL" "${'$'}HOSTROLL" "${'$'}RULES"
 echo "CLEANED ${'$'}ID hosts=3-domains dnat=443,8883"
 """.trimIndent() + "\n"
     }
