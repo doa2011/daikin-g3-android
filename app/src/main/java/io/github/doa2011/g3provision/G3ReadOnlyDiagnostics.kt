@@ -119,12 +119,14 @@ internal object G3ReadOnlyDiagnostics {
         return try { packer.toByteArray() } finally { packer.close() }
     }
 
-    private fun Value.field(key: String): String? = try {
-        val value = asMapValue().map().entries.firstOrNull {
-            it.key.isStringValue && it.key.asStringValue().asString() == key
-        }?.value ?: return null
-        if (value.isStringValue) value.asStringValue().asString() else value.toString()
-    } catch (_: Exception) { null }
+    private fun Value.field(key: String): String? {
+        return try {
+            val value = asMapValue().map().entries.firstOrNull {
+                it.key.isStringValue && it.key.asStringValue().asString() == key
+            }?.value ?: return null
+            if (value.isStringValue) value.asStringValue().asString() else value.toString()
+        } catch (_: Exception) { null }
+    }
 
     private fun privateIpv4(value: String): Boolean {
         val p = value.split(".").mapNotNull { it.toIntOrNull() }
