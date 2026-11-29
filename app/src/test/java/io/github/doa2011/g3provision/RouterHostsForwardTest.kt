@@ -8,7 +8,8 @@ class RouterHostsForwardTest {
 
     @Test fun prepareUsesRouterHostsAndPhoneForwardTargets() {
         val script = RouterBootstrap.prepareScript(id, "192.168.99.1", "192.168.99.210")
-        assertTrue(script.contains("192.168.99.1 newlifemulti.daikin-china.com.cn"))
+        assertTrue(script.contains("ROUTER='192.168.99.1'"))
+        assertTrue(script.contains("newlifemulti.daikin-china.com.cn newlifemulti-cdh.daikin-china.com.cn newlifemulti-cdh-core.daikin-china.com.cn"))
         assertTrue(script.contains("newlifemulti-cdh.daikin-china.com.cn"))
         assertTrue(script.contains("newlifemulti-cdh-core.daikin-china.com.cn"))
         assertTrue(script.contains("src_dport=443"))

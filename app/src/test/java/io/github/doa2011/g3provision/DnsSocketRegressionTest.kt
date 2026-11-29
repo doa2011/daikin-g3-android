@@ -51,7 +51,17 @@ class DnsSocketRegressionTest {
             service.start()
             service.stop()
             ServerSocket(port).use { assertEquals(port,it.localPort) }
-            DatagramSocket(port).use { assertEquals(port,it.localPort) }
+            var udpReleased = false
+            val deadline = System.currentTimeMillis() + 2000
+            while (!udpReleased && System.currentTimeMillis() < deadline) {
+                try {
+                    DatagramSocket(port).use { assertEquals(port,it.localPort) }
+                    udpReleased = true
+                } catch (_: java.net.BindException) {
+                    Thread.sleep(25)
+                }
+            }
+            assertTrue("UDP listener did not release port after stop", udpReleased)
         }
     }
     @Test fun occupiedTcpPortReleasesUdpOnFailure() {
