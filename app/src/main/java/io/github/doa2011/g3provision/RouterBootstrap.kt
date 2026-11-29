@@ -51,88 +51,193 @@ object RouterBootstrap {
         require(validIp(routerIp) && validIp(phoneIp) && routerIp != phoneIp)
         require(user.isNotBlank() && password.isNotEmpty())
         val id = UUID.randomUUID().toString().replace("-", "")
-        val https = "g3mig_${id}_https"
-        val mqtt = "g3mig_${id}_mqtt"
-        val script = """
-set -eu
-ID='$id'; PHONE='$phoneIp'; ROUTER='$routerIp'; HTTPS='$https'; MQTT='$mqtt'
-SESSION="/root/g3-migration-$id.session"
-FWBACK="/root/g3-migration-$id.firewall.bak"; DHCPBACK="/root/g3-migration-$id.dhcp.bak"
-[ -z "$(uci changes firewall)" ] && [ -z "$(uci changes dhcp)" ] || exit 62
-uci -q get dhcp.@dnsmasq[0] >/dev/null
-for s in "${'$'}HTTPS" "${'$'}MQTT"; do ! uci -q get "firewall.${'$'}s" >/dev/null 2>&1 || exit 63; done
-[ ! -e "${'$'}SESSION" ] || exit 63
-umask 077; cp /etc/config/firewall "${'$'}FWBACK"; cp /etc/config/dhcp "${'$'}DHCPBACK"
-rollback() { rc=${'$'}?; if [ "${'$'}rc" -ne 0 ]; then cp "${'$'}FWBACK" /etc/config/firewall; cp "${'$'}DHCPBACK" /etc/config/dhcp; uci revert firewall || true; uci revert dhcp || true; /etc/init.d/dnsmasq restart || true; /etc/init.d/firewall reload || true; rm -f "${'$'}SESSION" "${'$'}FWBACK" "${'$'}DHCPBACK"; fi; }
-trap rollback EXIT HUP INT TERM
-uci add_list dhcp.@dnsmasq[0].server="/newlifemulti.daikin-china.com.cn/${'$'}PHONE#1053"
-uci add_list dhcp.@dnsmasq[0].server="/newlifemulti-cdh.daikin-china.com.cn/${'$'}PHONE#1053"
-uci add_list dhcp.@dnsmasq[0].server="/newlifemulti-cdh-core.daikin-china.com.cn/${'$'}PHONE#1053"
-uci set firewall.${'$'}HTTPS=redirect; uci set firewall.${'$'}HTTPS.name='G3 migration Daikin HTTPS'
-uci set firewall.${'$'}HTTPS.g3mig_owner="${'$'}ID"; uci set firewall.${'$'}HTTPS.src=lan
-uci set firewall.${'$'}HTTPS.src_dip="${'$'}ROUTER"; uci set firewall.${'$'}HTTPS.src_dport=443
-uci set firewall.${'$'}HTTPS.dest=lan; uci set firewall.${'$'}HTTPS.dest_ip="${'$'}PHONE"
-uci set firewall.${'$'}HTTPS.dest_port=8443; uci set firewall.${'$'}HTTPS.proto=tcp
-uci set firewall.${'$'}HTTPS.target=DNAT; uci set firewall.${'$'}HTTPS.enabled=1
-uci set firewall.${'$'}MQTT=redirect; uci set firewall.${'$'}MQTT.name='G3 migration Daikin MQTT TLS'
-uci set firewall.${'$'}MQTT.g3mig_owner="${'$'}ID"; uci set firewall.${'$'}MQTT.src=lan
-uci set firewall.${'$'}MQTT.src_dip="${'$'}ROUTER"; uci set firewall.${'$'}MQTT.src_dport=8883
-uci set firewall.${'$'}MQTT.dest=lan; uci set firewall.${'$'}MQTT.dest_ip="${'$'}PHONE"
-uci set firewall.${'$'}MQTT.dest_port=18883; uci set firewall.${'$'}MQTT.proto=tcp
-uci set firewall.${'$'}MQTT.target=DNAT; uci set firewall.${'$'}MQTT.enabled=1
-uci commit dhcp; uci commit firewall
-/etc/init.d/dnsmasq restart; /etc/init.d/firewall reload
-for d in newlifemulti.daikin-china.com.cn newlifemulti-cdh.daikin-china.com.cn newlifemulti-cdh-core.daikin-china.com.cn; do
- e="/${'$'}d/${'$'}PHONE#1053"; uci -q get dhcp.@dnsmasq[0].server | tr ' ' '\n' | grep -Fqx "${'$'}e"
-done
-if command -v fw4 >/dev/null 2>&1; then
- nft -a list ruleset > "/tmp/g3mig-${'$'}ID.nft"
- grep -Fq 'G3 migration Daikin HTTPS' "/tmp/g3mig-${'$'}ID.nft"
- grep -Fq 'G3 migration Daikin MQTT TLS' "/tmp/g3mig-${'$'}ID.nft"; BACKEND=fw4
-elif command -v fw3 >/dev/null 2>&1; then
- iptables-save -t nat > "/tmp/g3mig-${'$'}ID.iptables"
- grep -Fq 'G3 migration Daikin HTTPS' "/tmp/g3mig-${'$'}ID.iptables"
- grep -Fq 'G3 migration Daikin MQTT TLS' "/tmp/g3mig-${'$'}ID.iptables"; BACKEND=fw3
-else exit 70; fi
-printf 'id=%s\nrouter=%s\nphone=%s\nbackend=%s\n' "${'$'}ID" "${'$'}ROUTER" "${'$'}PHONE" "${'$'}BACKEND" > "${'$'}SESSION"
-trap - EXIT HUP INT TERM
-echo "ACTIVE ${'$'}ID backend=${'$'}BACKEND split-dns=three-daikin-domains"
-""".trimIndent() + "\n"
+        val script = prepareScript(id, routerIp, phoneIp)
         val r = run(routerIp,user,password,script)
         return Result(r.first,id,r.second)
     }
 
     fun cleanup(routerIp: String, user: String, password: String, sessionId: String): Result {
         require(validIp(routerIp) && sessionId.matches(Regex("[a-f0-9]{32}")))
-        val script = """
-set -eu
-ID='$sessionId'; SESSION="/root/g3-migration-$sessionId.session"
-FWBACK="/root/g3-migration-$sessionId.firewall.bak"; DHCPBACK="/root/g3-migration-$sessionId.dhcp.bak"
-FWROLL="/tmp/g3mig-$sessionId.fw.rollback"; DHROLL="/tmp/g3mig-$sessionId.dhcp.rollback"
-[ -z "$(uci changes firewall)" ] && [ -z "$(uci changes dhcp)" ] || exit 62
-[ -f "${'$'}SESSION" ] && grep -Fqx "id=${'$'}ID" "${'$'}SESSION" || exit 71
-cp /etc/config/firewall "${'$'}FWROLL"; cp /etc/config/dhcp "${'$'}DHROLL"
-rollback() { rc=${'$'}?; if [ "${'$'}rc" -ne 0 ]; then cp "${'$'}FWROLL" /etc/config/firewall; cp "${'$'}DHROLL" /etc/config/dhcp; uci revert firewall || true; uci revert dhcp || true; /etc/init.d/dnsmasq restart || true; /etc/init.d/firewall reload || true; fi; }
-trap rollback EXIT HUP INT TERM
-for suffix in https mqtt; do
- s="g3mig_${'$'}{ID}_${'$'}suffix"; owner="$(uci -q get firewall.${'$'}s.g3mig_owner || true)"
- if [ -n "${'$'}owner" ]; then [ "${'$'}owner" = "${'$'}ID" ]; uci -q delete firewall.${'$'}s; fi
-done
-PHONE="$(sed -n 's/^phone=//p' "${'$'}SESSION")"; [ -n "${'$'}PHONE" ]
-for d in newlifemulti.daikin-china.com.cn newlifemulti-cdh.daikin-china.com.cn newlifemulti-cdh-core.daikin-china.com.cn; do
- e="/${'$'}d/${'$'}PHONE#1053"; if uci -q get dhcp.@dnsmasq[0].server | tr ' ' '\n' | grep -Fqx "${'$'}e"; then uci -q del_list dhcp.@dnsmasq[0].server="${'$'}e"; fi
-done
-uci commit dhcp; uci commit firewall
-/etc/init.d/dnsmasq restart; /etc/init.d/firewall reload
-for d in newlifemulti.daikin-china.com.cn newlifemulti-cdh.daikin-china.com.cn newlifemulti-cdh-core.daikin-china.com.cn; do
- e="/${'$'}d/${'$'}PHONE#1053"; if uci -q get dhcp.@dnsmasq[0].server | tr ' ' '\n' | grep -Fqx "${'$'}e"; then exit 75; fi
-done
-for suffix in https mqtt; do s="g3mig_${'$'}{ID}_${'$'}suffix"; if uci -q get firewall.${'$'}s >/dev/null 2>&1; then exit 76; fi; done
-rm -f "${'$'}SESSION" "${'$'}FWBACK" "${'$'}DHCPBACK" "${'$'}FWROLL" "${'$'}DHROLL" "/tmp/g3mig-${'$'}ID.nft" "/tmp/g3mig-${'$'}ID.iptables"
-trap - EXIT HUP INT TERM; echo "CLEANED ${'$'}ID"
-""".trimIndent() + "\n"
+        require(user.isNotBlank() && password.isNotEmpty())
+        val script = cleanupScript(sessionId)
         val r = run(routerIp,user,password,script)
         return Result(r.first,sessionId,r.second)
+    }
+
+    internal fun prepareScript(id:String, routerIp:String, phoneIp:String):String {
+        require(id.matches(Regex("[a-f0-9]{32}")) && validIp(routerIp) && validIp(phoneIp) && routerIp!=phoneIp)
+        val domains=listOf(
+            "newlifemulti.daikin-china.com.cn",
+            "newlifemulti-cdh.daikin-china.com.cn",
+            "newlifemulti-cdh-core.daikin-china.com.cn"
+        )
+        val https="g3mig_${id}_https"
+        val mqtt="g3mig_${id}_mqtt"
+        val domainList=domains.joinToString(" ")
+        return """
+set -eu
+ID='$id'; PHONE='$phoneIp'; ROUTER='$routerIp'
+HTTPS='$https'; MQTT='$mqtt'
+SESSION="/root/g3-migration-${'$'}ID.session"
+FWBACK="/root/g3-migration-${'$'}ID.firewall.bak"
+HOSTBACK="/root/g3-migration-${'$'}ID.hosts.bak"
+HOSTTMP="/etc/hosts.g3mig-${'$'}ID.tmp"
+MARK_BEGIN="# BEGIN G3MIG-${'$'}ID"
+MARK_END="# END G3MIG-${'$'}ID"
+[ -z "$(uci changes firewall)" ] || { echo 'Firewall has pending UCI changes' >&2; exit 62; }
+uci -q get dhcp.@dnsmasq[0] >/dev/null
+[ "$(uci -q get dhcp.@dnsmasq[0].nohosts || echo 0)" != "1" ] || { echo 'dnsmasq nohosts is enabled' >&2; exit 64; }
+[ -f /etc/hosts ] || { echo '/etc/hosts is missing' >&2; exit 65; }
+[ ! -e "${'$'}SESSION" ] && [ ! -e "${'$'}FWBACK" ] && [ ! -e "${'$'}HOSTBACK" ] || { echo 'Migration session files already exist' >&2; exit 63; }
+for s in "${'$'}HTTPS" "${'$'}MQTT"; do
+  ! uci -q get "firewall.${'$'}s" >/dev/null 2>&1 || { echo "Firewall section already exists: ${'$'}s" >&2; exit 63; }
+done
+for d in $domainList; do
+  if awk -v d="${'$'}d" '$1 !~ /^#/ { for(i=2;i<=NF;i++) if($i==d) found=1 } END { exit !found }' /etc/hosts; then
+    echo "Conflicting /etc/hosts entry for ${'$'}d" >&2; exit 66
+  fi
+done
+grep -Fq "BEGIN G3MIG-${'$'}ID" /etc/hosts && { echo 'Migration marker already exists' >&2; exit 67; } || true
+umask 077
+cp /etc/config/firewall "${'$'}FWBACK"
+cp /etc/hosts "${'$'}HOSTBACK"
+rollback() {
+  rc=${'$'}?
+  if [ "${'$'}rc" -ne 0 ]; then
+    [ ! -f "${'$'}FWBACK" ] || cp "${'$'}FWBACK" /etc/config/firewall
+    [ ! -f "${'$'}HOSTBACK" ] || cp "${'$'}HOSTBACK" /etc/hosts
+    uci revert firewall || true
+    /etc/init.d/firewall reload || true
+    /etc/init.d/dnsmasq restart || true
+    rm -f "${'$'}SESSION" "${'$'}FWBACK" "${'$'}HOSTBACK" "${'$'}HOSTTMP"
+  fi
+}
+trap rollback EXIT HUP INT TERM
+cat /etc/hosts > "${'$'}HOSTTMP"
+printf '\n%s\n%s %s\n%s\n' "${'$'}MARK_BEGIN" "${'$'}ROUTER" "$domainList" "${'$'}MARK_END" >> "${'$'}HOSTTMP"
+chmod 644 "${'$'}HOSTTMP"
+mv "${'$'}HOSTTMP" /etc/hosts
+
+uci set firewall.${'$'}HTTPS=redirect
+uci set firewall.${'$'}HTTPS.name='G3 migration HTTPS'
+uci set firewall.${'$'}HTTPS.g3mig_owner="${'$'}ID"
+uci set firewall.${'$'}HTTPS.src=lan
+uci set firewall.${'$'}HTTPS.src_dip="${'$'}ROUTER"
+uci set firewall.${'$'}HTTPS.src_dport=443
+uci set firewall.${'$'}HTTPS.dest=lan
+uci set firewall.${'$'}HTTPS.dest_ip="${'$'}PHONE"
+uci set firewall.${'$'}HTTPS.dest_port=8443
+uci set firewall.${'$'}HTTPS.proto=tcp
+uci set firewall.${'$'}HTTPS.target=DNAT
+
+uci set firewall.${'$'}MQTT=redirect
+uci set firewall.${'$'}MQTT.name='G3 migration MQTT TLS'
+uci set firewall.${'$'}MQTT.g3mig_owner="${'$'}ID"
+uci set firewall.${'$'}MQTT.src=lan
+uci set firewall.${'$'}MQTT.src_dip="${'$'}ROUTER"
+uci set firewall.${'$'}MQTT.src_dport=8883
+uci set firewall.${'$'}MQTT.dest=lan
+uci set firewall.${'$'}MQTT.dest_ip="${'$'}PHONE"
+uci set firewall.${'$'}MQTT.dest_port=18883
+uci set firewall.${'$'}MQTT.proto=tcp
+uci set firewall.${'$'}MQTT.target=DNAT
+uci commit firewall
+/etc/init.d/firewall reload
+/etc/init.d/dnsmasq restart
+
+for d in $domainList; do
+  nslookup "${'$'}d" 127.0.0.1 | grep -Fq "${'$'}ROUTER" || { echo "dnsmasq did not resolve ${'$'}d to ${'$'}ROUTER" >&2; exit 68; }
+done
+[ "$(uci -q get firewall.${'$'}HTTPS.g3mig_owner)" = "${'$'}ID" ]
+[ "$(uci -q get firewall.${'$'}MQTT.g3mig_owner)" = "${'$'}ID" ]
+[ "$(uci -q get firewall.${'$'}HTTPS.dest_ip)" = "${'$'}PHONE" ]
+[ "$(uci -q get firewall.${'$'}MQTT.dest_ip)" = "${'$'}PHONE" ]
+
+if command -v fw4 >/dev/null 2>&1; then
+  RULES="/tmp/g3mig-${'$'}ID.nft"
+  nft -a list ruleset > "${'$'}RULES"
+  grep -F 'G3 migration HTTPS' "${'$'}RULES" | grep -F "${'$'}PHONE" | grep -F '8443' >/dev/null
+  grep -F 'G3 migration MQTT TLS' "${'$'}RULES" | grep -F "${'$'}PHONE" | grep -F '18883' >/dev/null
+  BACKEND=fw4
+elif command -v fw3 >/dev/null 2>&1; then
+  RULES="/tmp/g3mig-${'$'}ID.iptables"
+  iptables-save -t nat > "${'$'}RULES"
+  grep -F 'G3 migration HTTPS' "${'$'}RULES" | grep -F "${'$'}PHONE:8443" >/dev/null
+  grep -F 'G3 migration MQTT TLS' "${'$'}RULES" | grep -F "${'$'}PHONE:18883" >/dev/null
+  BACKEND=fw3
+else
+  echo 'Neither fw3 nor fw4 is available' >&2; exit 70
+fi
+printf 'id=%s\nrouter=%s\nphone=%s\nbackend=%s\n' "${'$'}ID" "${'$'}ROUTER" "${'$'}PHONE" "${'$'}BACKEND" > "${'$'}SESSION"
+chmod 600 "${'$'}SESSION"
+trap - EXIT HUP INT TERM
+rm -f "${'$'}FWBACK" "${'$'}HOSTBACK" "${'$'}RULES"
+echo "ACTIVE ${'$'}ID backend=${'$'}BACKEND dns=hosts domains=3 global-lan-dnat=443,8883"
+""".trimIndent()+"\n"
+    }
+
+    internal fun cleanupScript(id:String):String {
+        require(id.matches(Regex("[a-f0-9]{32}")))
+        val https="g3mig_${id}_https"
+        val mqtt="g3mig_${id}_mqtt"
+        val domains=listOf(
+            "newlifemulti.daikin-china.com.cn",
+            "newlifemulti-cdh.daikin-china.com.cn",
+            "newlifemulti-cdh-core.daikin-china.com.cn"
+        )
+        val domainList=domains.joinToString(" ")
+        return """
+set -eu
+ID='$id'; HTTPS='$https'; MQTT='$mqtt'
+SESSION="/root/g3-migration-${'$'}ID.session"
+FWROLL="/tmp/g3-migration-${'$'}ID.firewall.cleanup"
+HOSTROLL="/tmp/g3-migration-${'$'}ID.hosts.cleanup"
+HOSTTMP="/etc/hosts.g3mig-${'$'}ID.cleanup.tmp"
+MARK_BEGIN="# BEGIN G3MIG-${'$'}ID"
+MARK_END="# END G3MIG-${'$'}ID"
+[ -z "$(uci changes firewall)" ] || { echo 'Firewall has pending UCI changes' >&2; exit 62; }
+[ -f "${'$'}SESSION" ] && grep -Fqx "id=${'$'}ID" "${'$'}SESSION" || { echo 'Session file missing or mismatched' >&2; exit 71; }
+[ -f /etc/hosts ] || exit 65
+[ -f /etc/config/firewall ] || exit 65
+[ "$(uci -q get firewall.${'$'}HTTPS.g3mig_owner || true)" = "${'$'}ID" ] || { echo 'HTTPS rule owner mismatch' >&2; exit 72; }
+[ "$(uci -q get firewall.${'$'}MQTT.g3mig_owner || true)" = "${'$'}ID" ] || { echo 'MQTT rule owner mismatch' >&2; exit 72; }
+umask 077
+cp /etc/config/firewall "${'$'}FWROLL"
+cp /etc/hosts "${'$'}HOSTROLL"
+rollback() {
+  rc=${'$'}?
+  if [ "${'$'}rc" -ne 0 ]; then
+    cp "${'$'}FWROLL" /etc/config/firewall
+    cp "${'$'}HOSTROLL" /etc/hosts
+    uci revert firewall || true
+    /etc/init.d/firewall reload || true
+    /etc/init.d/dnsmasq restart || true
+  fi
+  rm -f "${'$'}FWROLL" "${'$'}HOSTROLL" "${'$'}HOSTTMP"
+}
+trap rollback EXIT HUP INT TERM
+awk -v b="${'$'}MARK_BEGIN" -v e="${'$'}MARK_END" '
+  ${'$'}0==b { if (inside || begin_seen) exit 2; inside=1; begin_seen=1; next }
+  ${'$'}0==e { if (!inside || end_seen) exit 3; inside=0; end_seen=1; next }
+  !inside { print }
+  END { if (inside || !begin_seen || !end_seen) exit 4 }
+' /etc/hosts > "${'$'}HOSTTMP"
+chmod 644 "${'$'}HOSTTMP"
+mv "${'$'}HOSTTMP" /etc/hosts
+uci -q delete firewall.${'$'}HTTPS
+uci -q delete firewall.${'$'}MQTT
+uci commit firewall
+/etc/init.d/firewall reload
+/etc/init.d/dnsmasq restart
+! uci -q get firewall.${'$'}HTTPS >/dev/null 2>&1
+! uci -q get firewall.${'$'}MQTT >/dev/null 2>&1
+! grep -Fq "BEGIN G3MIG-${'$'}ID" /etc/hosts
+! grep -Fq "END G3MIG-${'$'}ID" /etc/hosts
+rm -f "${'$'}SESSION" "/root/g3-migration-${'$'}ID.firewall.bak" "/root/g3-migration-${'$'}ID.hosts.bak" "/tmp/g3mig-${'$'}ID.nft" "/tmp/g3mig-${'$'}ID.iptables"
+trap - EXIT HUP INT TERM
+rm -f "${'$'}FWROLL" "${'$'}HOSTROLL"
+echo "CLEANED ${'$'}ID hosts=3-domains dnat=443,8883"
+""".trimIndent()+"\n"
     }
 
     private fun run(host: String, user: String, password: String, script: String): Pair<String,String> {
