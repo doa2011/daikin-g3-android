@@ -69,6 +69,8 @@ class MainActivity : Activity() {
     private var firmwareSha256: String? = null
     private lateinit var output: TextView
     private lateinit var diagnosticIp: EditText
+    private lateinit var diagnosticUsername: EditText
+    private lateinit var diagnosticPassword: EditText
     private lateinit var diagnosticStatus: TextView
     private var pendingDiagnosticArchive: ByteArray? = null
     private lateinit var networkLog: TextView
@@ -197,6 +199,24 @@ class MainActivity : Activity() {
                 setText(getSharedPreferences("g3",0).getString("diagnostic_g3_ip","").orEmpty())
             }
             page.addView(diagnosticIp)
+            page.addView(TextView(this).apply { text="G3 管理用户名（默认 admin）"; textSize=14f })
+            diagnosticUsername=EditText(this).apply {
+                hint="admin"
+                setSingleLine(true)
+                setText(getSharedPreferences("g3",0).getString("diagnostic_g3_user","admin"))
+            }
+            page.addView(diagnosticUsername)
+            page.addView(TextView(this).apply { text="G3 网页管理密码（未设置密码可留空）"; textSize=14f })
+            diagnosticPassword=EditText(this).apply {
+                hint="设备网页管理密码"
+                inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                setSingleLine(true)
+            }
+            page.addView(diagnosticPassword)
+            page.addView(TextView(this).apply {
+                text="设置了管理密码时使用 HTTP Basic；用户名通常固定为 admin。密码仅用于本次请求，不保存、不写入日志。"
+                textSize=12f
+            })
             diagnosticStatus=TextView(this).apply {
                 text="尚未采集。建议先尝试只读状态查询；即使设备返回 503 或某接口不支持，也会记录到诊断文件。"
                 textSize=12f
@@ -765,23 +785,27 @@ class MainActivity : Activity() {
 
     private fun collectG3Diagnostics() {
         val ip=diagnosticIp.text.toString().trim()
+        val user=diagnosticUsername.text.toString().trim()
+        val secret=diagnosticPassword.text.toString()
         if(ip.isBlank()) {
             diagnosticStatus.text="请先填写 G3 当前局域网 IPv4 地址。"
             return
         }
-        getSharedPreferences("g3",0).edit().putString("diagnostic_g3_ip",ip).apply()
+        if(user.isBlank()) { diagnosticStatus.text="请输入用户名，通常为 admin。"; return }
+        getSharedPreferences("g3",0).edit().putString("diagnostic_g3_ip",ip).putString("diagnostic_g3_user",user).putBoolean("diagnostic_auth_used",secret.isNotEmpty()).apply()
         diagnosticStatus.text="正在通过 Wi-Fi 查询 G3，只读操作中……"
         output.text=""
         Thread {
             try {
-                val summary=G3ReadOnlyDiagnostics.collect(this,ip) { event ->
+                val summary=G3ReadOnlyDiagnostics.collect(this,ip,user,secret) { event ->
                     runOnUiThread {
                         diagnosticStatus.text=event
                         output.append(event+"\\n")
                     }
                 }
                 runOnUiThread {
-                    diagnosticStatus.text="采集完成。请点击「导出完整故障诊断 ZIP」并把 ZIP 上传到对话。"
+                    diagnosticPassword.text.clear()
+                    diagnosticStatus.text="采集完成。密码已从输入框清除。请导出诊断 ZIP。"
                     output.append("\\n"+summary)
                     note("G3 只读诊断采集完成："+ip)
                 }
@@ -789,6 +813,7 @@ class MainActivity : Activity() {
                 val message=e.javaClass.simpleName+": "+(e.message ?: "")
                 MigrationDiagnostics.append(this,"G3 diagnostics FAILED "+message)
                 runOnUiThread {
+                    diagnosticPassword.text.clear()
                     diagnosticStatus.text="采集失败："+message
                     output.append("\\n采集失败："+message)
                 }
