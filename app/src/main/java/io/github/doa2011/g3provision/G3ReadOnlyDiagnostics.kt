@@ -157,6 +157,8 @@ internal object G3ReadOnlyDiagnostics {
                 appendLine("App version: ${try { context.packageManager.getPackageInfo(context.packageName, 0).versionName } catch (_: Exception) { "unknown" }}")
                 appendLine("Device diagnostics are read-only HTTP/MessagePack queries over Wi-Fi/LAN.")
                 appendLine("No USB/serial access was used.")
+                appendLine("This is the side-by-side .debug package; the previous migration app remains installed with its private files.")
+                appendLine("To export legacy app MQTT/network logs: open the old migration app > 诊断 > 打开 MQTT 链路诊断 > 导出. Do not uninstall the old app.")
                 appendLine("Unavailable/unsupported actions are preserved as individual result records.")
             }.toByteArray())
         }
