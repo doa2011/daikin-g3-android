@@ -892,7 +892,7 @@ class MainActivity : Activity() {
         Thread {
             try {
                 val result = McuScreenInstaller(this).install("http://$ip") { event ->
-                    runOnUiThread { note("MCU：$event") }
+                    runOnUiThread { note("MCU：$event") }; MigrationDiagnostics.append(this, "MCU progress: $event")
                 }
                 MigrationDiagnostics.append(this, "MCU install VERIFIED sha256=\${result.sha256} md5=\${result.md5} mode=\${result.mode}")
                 runOnUiThread {
@@ -903,6 +903,14 @@ class MainActivity : Activity() {
                 }
             } catch (e: Exception) {
                 MigrationDiagnostics.append(this, "MCU install FAILED \${e.javaClass.simpleName}: \${e.message}")
+                try {
+                    val file = java.io.File(filesDir, "mcu-install.jsonl")
+                    file.appendText(org.json.JSONObject()
+                        .put("time", System.currentTimeMillis())
+                        .put("event", "install_failed")
+                        .put("error", e.javaClass.simpleName + ": " + (e.message ?: ""))
+                        .toString() + "\n")
+                } catch (_: Exception) { }
                 runOnUiThread {
                     note("MCU：安装失败：" + (e.message ?: e.javaClass.simpleName))
                     android.app.AlertDialog.Builder(this).setTitle("MCU 安装未验证成功")
