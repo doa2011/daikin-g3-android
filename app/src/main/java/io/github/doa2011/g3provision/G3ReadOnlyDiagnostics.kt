@@ -37,7 +37,7 @@ internal object G3ReadOnlyDiagnostics {
         val file = File(context.filesDir, "g3-device-diagnostics.jsonl")
         file.parentFile?.mkdirs()
         file.writeText("")
-        actions.forEach { action ->
+        for (action in actions) {
             progress("只读查询 $action")
             val record = query(baseUrl, action, authorization)
             synchronized(file) {
@@ -46,6 +46,9 @@ internal object G3ReadOnlyDiagnostics {
             val http = record.optInt("http", -1)
             val result = record.optString("result", "unknown")
             progress("$action：HTTP $http / $result")
+            if (http == 401 || http == 403) {
+                throw SecurityException("G3 认证失败（HTTP $http）。请确认用户名为 admin，并填写 G3 网页管理密码；如设备确实未设置管理密码，密码框留空后重试。")
+            }
         }
         val summary = JSONObject()
             .put("time", System.currentTimeMillis())
