@@ -88,7 +88,8 @@ class MainActivity : Activity() {
     } }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        routerSessionId = getSharedPreferences("g3_router", MODE_PRIVATE).getString("session_id", null)
+        val routerPrefs = getSharedPreferences("g3_router", MODE_PRIVATE)
+        routerSessionId = routerPrefs.getString("session_id", null)
         val root = LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
         val pages = linkedMapOf<String, ScrollView>()
         val content = android.widget.FrameLayout(this)
@@ -112,7 +113,7 @@ class MainActivity : Activity() {
         fun action(page: LinearLayout, label: String, onClick: () -> Unit) {
             page.addView(Button(this).apply { text=label; setOnClickListener { onClick() } })
         }
-        host=EditText(this).apply { hint="OpenWrt 路由器地址"; setText(currentGatewayIpv4()) }
+        host=EditText(this).apply { hint="OpenWrt 路由器地址"; setText(routerPrefs.getString("router_ip", null) ?: currentGatewayIpv4()) }
         sshUser=EditText(this).apply { hint="路由器用户名"; setText("root") }
         sshPassword=EditText(this).apply { hint="路由器密码"; inputType=129 }
         phoneIp=EditText(this).apply { setText(currentWifiIpv4()) }
@@ -125,7 +126,7 @@ class MainActivity : Activity() {
         firmwareVersion=EditText(this).apply { setText(G3FirmwareValidator.BUNDLED_OTA_VERSION) }
         selector=Spinner(this)
         run {
-            val page=createPage("network","配网","大金域名定向 DNS：仅三个指定域名转发到手机；不需要识别 G3 DHCP 租约。")
+            val page=createPage("network","配网","OpenWrt hosts：三个上游域名解析到路由器 LAN IP；TCP 443/8883 临时转发到手机。")
             page.addView(TextView(this).apply { text="路由器"; textSize=17f; setTypeface(typeface,android.graphics.Typeface.BOLD) })
             page.addView(host); page.addView(sshUser); page.addView(sshPassword)
             page.addView(TextView(this).apply { text="接入点信息"; textSize=17f; setPadding(0,18,0,4); setTypeface(typeface,android.graphics.Typeface.BOLD) })
@@ -136,7 +137,7 @@ class MainActivity : Activity() {
                 setTextColor(0xffb26a00.toInt()); setPadding(0,16,0,8)
             }
             page.addView(TextView(this).apply {
-                text="仅劫持 newlifemulti.daikin-china.com.cn、newlifemulti-cdh.daikin-china.com.cn、newlifemulti-cdh-core.daikin-china.com.cn；其他域名保持原 DNS。三个域名解析到路由器虚拟 IP 后，TCP 443/8883 才转发到手机 8443/18883。无需 G3 IP、DHCP 租约或 STA MAC。"
+                text="OpenWrt /etc/hosts 将 newlifemulti.daikin-china.com.cn、newlifemulti-cdh.daikin-china.com.cn、newlifemulti-cdh-core.daikin-china.com.cn 解析到路由器 LAN IP；其他域名不变。访问这些域名时，路由器 TCP 443/8883 临时转发到手机 8443/18883。注意：该端口转发作用于 LAN 内所有访问路由器这两个端口的客户端，不限于 G3；DNS 映射仅影响这三个域名。无需 G3 DHCP 租约或 STA MAC。"
                 textSize=12f; setPadding(0,8,0,8)
             })
             page.addView(routerStatus)
@@ -166,7 +167,7 @@ class MainActivity : Activity() {
         }
         run {
             val page=createPage("migration","迁移","发送 ESP32 / MCU 固件，并观察网关应答状态。")
-            action(page,"启动手机本地迁移服务（DNS / HTTPS / MQTT TLS）") { startLocalHttps() }
+            action(page,"启动手机本地迁移服务（HTTPS / MQTT TLS）") { startLocalHttps() }
             action(page,"发送 OTA（ESP32 固件）") { triggerOta() }
             action(page,"发送 MCU 固件") { showMcuUpgradeStatus() }
             action(page,"高级") { showMigrationAdvanced() }
@@ -242,9 +243,13 @@ class MainActivity : Activity() {
                 val result = RouterBootstrap.prepare(router,user,secret,phone)
                 MigrationDiagnostics.append(this, "SSH operation=prepare OK")
                 routerSessionId = result.sessionId
-                getSharedPreferences("g3_router", MODE_PRIVATE).edit().putString("session_id", result.sessionId).apply()
-                runOnUiThread { routerStatus.text="● 大金三个域名定向转发已开启（临时会话）"; routerStatus.setTextColor(0xff137333.toInt()) }
-                note("OpenWrt 定向 DNS 会话已启用。仅三个大金域名转发到手机 DNS 1053；普通域名不变。虚拟 IP 的 TCP 443/8883 分别转发到手机 8443/18883。无需 G3 DHCP 识别。\\n会话 ID：" + result.sessionId + "\\n" + result.output + "\\n注意：访问路由器虚拟 IP 的 443/8883 会进入本次迁移服务。")
+                getSharedPreferences("g3_router", MODE_PRIVATE).edit()
+                    .putString("session_id", result.sessionId)
+                    .putString("router_ip", router)
+                    .putString("phone_ip", phone)
+                    .apply()
+                runOnUiThread { routerStatus.text="● 大金 hosts 映射及端口转发已开启（临时会话）"; routerStatus.setTextColor(0xff137333.toInt()) }
+                note("OpenWrt hosts 域名映射及临时端口转发已启用。三个大金域名解析到路由器 LAN IP；TCP 443/8883 转发到手机 8443/18883。未修改 DHCP 配置，无需 G3 DHCP 识别。\\n会话 ID：" + result.sessionId + "\\n" + result.output + "\\n注意：访问路由器虚拟 IP 的 443/8883 会进入本次迁移服务。")
             } catch (e: Exception) {
                 MigrationDiagnostics.append(this, "SSH operation=prepare ERROR type=${e.javaClass.simpleName}")
                 runOnUiThread { routerStatus.text="● 转发配置失败"; routerStatus.setTextColor(0xffb3261e.toInt()) }
@@ -266,9 +271,10 @@ class MainActivity : Activity() {
                 val result = RouterBootstrap.cleanup(router,user,secret,id)
                 MigrationDiagnostics.append(this, "SSH operation=cleanup OK")
                 routerSessionId = null
-                getSharedPreferences("g3_router", MODE_PRIVATE).edit().remove("session_id").apply()
-                runOnUiThread { routerStatus.text="● 大金域名定向转发已清理"; routerStatus.setTextColor(0xffb26a00.toInt()) }
-                note("本次 OpenWrt 会话已由路由器核验清理。\\n" + result.output)
+                getSharedPreferences("g3_router", MODE_PRIVATE).edit()
+                    .remove("session_id").remove("router_ip").remove("phone_ip").apply()
+                runOnUiThread { routerStatus.text="● 大金 hosts 映射及端口转发已清理"; routerStatus.setTextColor(0xffb26a00.toInt()) }
+                note("本次 OpenWrt hosts 映射与端口转发已由路由器核验清理。\\n" + result.output)
             } catch (e: Exception) { MigrationDiagnostics.append(this, "SSH operation=cleanup ERROR type=${e.javaClass.simpleName}"); note("清理失败，保留会话 ID 供重试：" + (e.message ?: e.javaClass.simpleName)) }
         }.start()
     }
@@ -594,11 +600,21 @@ class MainActivity : Activity() {
         try {
             val virtualIp = host.text.toString().trim()
             val virtualParts = virtualIp.split(".")
+            phoneIp.setText(currentWifiIpv4())
             val phone = phoneIp.text.toString().trim()
             val phoneParts = phone.split(".")
             require(virtualParts.size == 4 && virtualParts.all { it.toIntOrNull() in 0..255 }) { "虚拟服务 IPv4 无效" }
             require(phoneParts.size == 4 && phoneParts.all { it.toIntOrNull() in 0..255 }) { "手机 Wi-Fi IPv4 无效" }
             require(phone != virtualIp) { "手机 IP 与虚拟服务 IP 应不同；虚拟服务 IP 应填写路由器 LAN 地址" }
+            if (routerSessionId != null) {
+                val prefs = getSharedPreferences("g3_router", MODE_PRIVATE)
+                require(prefs.getString("phone_ip", null) == phone) {
+                    "手机 IP 已变化；请先清理旧 OpenWrt 会话，再按当前手机 IP 重新安装转发"
+                }
+                require(prefs.getString("router_ip", null) == virtualIp) {
+                    "路由器 IP 与已安装会话不一致；请使用原路由器地址清理旧会话"
+                }
+            }
             val sta = deviceStaMac.text.toString().trim().replace(":", "").replace("-", "").uppercase()
             require(Regex("[0-9A-F]{12}").matches(sta)) { "请填写 G3 的 Wi-Fi STA MAC，不是 BLE MAC" }
             val gateway = mac.text.toString().trim().replace(":", "").replace("-", "").uppercase()
@@ -614,13 +630,14 @@ class MainActivity : Activity() {
             val image=G3FirmwareValidator.load(selected,version,firmwareSha256)
             val intent = android.content.Intent(this, G3MigrationService::class.java)
                 .putExtra(G3MigrationService.EXTRA_MAC, sta)
-                .putExtra(G3MigrationService.EXTRA_ORIGIN, "https://" + virtualIp)
+                .putExtra(G3MigrationService.EXTRA_ORIGIN, "https://newlifemulti.daikin-china.com.cn")
+                .putExtra(G3MigrationService.EXTRA_PHONE_IP, phone)
                 .putExtra(G3MigrationService.EXTRA_GATEWAY, gateway)
                 .putExtra(G3MigrationService.EXTRA_FIRMWARE_PATH, selected.absolutePath)
                 .putExtra(G3MigrationService.EXTRA_FIRMWARE_SHA256, image.sha256)
                 .putExtra(G3MigrationService.EXTRA_VERSION, image.version)
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
-            note("已请求启动手机 HTTPS/MQTT 服务。OpenWrt 将虚拟 IP TCP ${MigrationPorts.FACTORY_HTTPS} 转发到手机:${MigrationPorts.HTTPS}，TCP ${MigrationPorts.FACTORY_MQTT_TLS} 转发到手机:${MigrationPorts.MQTT_TLS}。只有五项网关应答完成后才能手动触发 OTA。")
+            note("已请求启动手机 HTTPS/MQTT 服务。证书 IP SAN 使用手机 LAN IP $phone，DNS SAN 覆盖三个上游域名；OpenWrt hosts 将域名解析到路由器 IP，TCP 443/8883 转发到手机 8443/18883。只有五项网关应答完成后才能手动触发 OTA。")
         } catch (e: Exception) { note("启动服务参数错误：" + e.message) }
     }
 
