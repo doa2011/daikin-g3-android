@@ -21,8 +21,39 @@ jobs:
         with:
           gradle-version: '8.9'
       - run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - name: Sign with persistent G3 Debug certificate
+        id: sign
+        if: github.repository == 'doa2011/daikin-g3-android' && github.ref == 'refs/heads/feature/g3-debug-standalone' && github.event_name != 'pull_request'
+        env:
+          G3_DEBUG_KEYSTORE_BASE64: ${{ secrets.G3_DEBUG_KEYSTORE_BASE64 }}
+          G3_DEBUG_KEYSTORE_PASSWORD: ${{ secrets.G3_DEBUG_KEYSTORE_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$G3_DEBUG_KEYSTORE_BASE64" || -z "$G3_DEBUG_KEYSTORE_PASSWORD" ]]; then
+            echo "::warning::Persistent signing key not configured. Only a temporary test APK will be uploaded; it is not intended for in-place upgrades."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          umask 077
+          ks=$(mktemp "$RUNNER_TEMP/g3-debug.XXXXXX.p12")
+          trap 'rm -f "$ks"' EXIT
+          printf '%s' "$G3_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$ks"
+          apksigner="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          test -x "$apksigner"
+          mkdir -p signed
+          "$apksigner" sign --ks "$ks" --ks-type PKCS12 --ks-key-alias g3-debug --ks-pass env:G3_DEBUG_KEYSTORE_PASSWORD --key-pass env:G3_DEBUG_KEYSTORE_PASSWORD --out signed/G3-Debug-v0.3.0.apk app/build/outputs/apk/debug/app-debug.apk
+          "$apksigner" verify --verbose --print-certs signed/G3-Debug-v0.3.0.apk
+          echo "configured=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
+        if: steps.sign.outputs.configured == 'true'
         with:
-          name: g3-debug-local-ota-apk
+          name: g3-debug-persistent-signed-apk
+          path: signed/*.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: steps.sign.outputs.configured != 'true'
+        with:
+          name: g3-debug-temporary-test-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

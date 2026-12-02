@@ -27,6 +27,9 @@ class MainActivity : Activity() {
     private lateinit var params: EditText
     private lateinit var user: EditText
     private lateinit var password: EditText
+    private lateinit var rememberPassword: CheckBox
+    private val credentialStore by lazy { RememberedCredentials(this) }
+    private var rememberedScope: Pair<String,String>? = null
     private lateinit var output: TextView
     private lateinit var interval: Spinner
     private lateinit var poll: Button
@@ -58,7 +61,37 @@ class MainActivity : Activity() {
         action=AutoCompleteTextView(this).apply { setAdapter(ArrayAdapter(this@MainActivity,android.R.layout.simple_dropdown_item_1line,reads)); threshold=0; setText("status.get"); setOnClickListener { showDropDown() }; root.addView(this) }
         params=field("JSON 参数","{}").apply { setSingleLine(false); minLines=2 }
         user=field("用户名（可选）","admin")
-        password=field("密码（不保存）").apply { inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        password=field("G3 管理密码").apply {
+            inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            isSaveEnabled=false
+            importantForAutofill=android.view.View.IMPORTANT_FOR_AUTOFILL_NO
+        }
+        rememberPassword=CheckBox(this).apply { text="记住密码（仅本机加密保存）";root.addView(this) }
+        credentialStore.load()?.let { saved ->
+            if(credentialOrigin()==saved.origin) {
+                user.setText(saved.user);password.setText(saved.password)
+                rememberedScope=saved.origin to saved.user
+                rememberPassword.isChecked=true
+            } else credentialStore.clear()
+        }
+        rememberPassword.setOnCheckedChangeListener { _,checked ->
+            if(checked) {
+                rememberedScope=credentialOrigin()?.let { it to user.text.toString() }
+                saveRemembered()
+            } else { rememberedScope=null;credentialStore.clear() }
+        }
+        val scopeWatcher=object:android.text.TextWatcher {
+            override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
+            override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){}
+            override fun afterTextChanged(s:android.text.Editable?) {
+                if(rememberPassword.isChecked && rememberedScope != (credentialOrigin()?.let { it to user.text.toString() })) {
+                    rememberPassword.isChecked=false
+                    password.text.clear()
+                    toast("设备地址或用户名已变更，请重新输入密码")
+                }
+            }
+        }
+        target.addTextChangedListener(scopeWatcher);user.addTextChangedListener(scopeWatcher)
         label("本地固件升级（社区 G3，保持外部供电）")
         otaTarget=Spinner(this).apply {
             adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,listOf("ESP32 签名固件","ESP32 未签名 OTA RAW","屏幕 MCU 应用固件"))
@@ -97,6 +130,31 @@ class MainActivity : Activity() {
             otaProgress.progress=0
         }
     }
+    private fun credentialOrigin():String? = try {
+        var s=target.text.toString().trim().trimEnd('/')
+        if(!s.contains("://"))s="http://"+s
+        val u=URL(s)
+        require(u.protocol in listOf("http","https") && u.host.isNotBlank() && u.userInfo==null && u.query==null && u.ref==null && u.path.isEmpty())
+        u.protocol+"://"+u.host.lowercase(java.util.Locale.ROOT)+":"+if(u.port==-1)u.defaultPort else u.port
+    } catch(_:Exception){null}
+    private fun saveRemembered() {
+        if(!rememberPassword.isChecked)return
+        val origin=credentialOrigin()
+        val username=user.text.toString()
+        if(origin==null || username.isBlank() || rememberedScope != (origin to username)) {
+            rememberPassword.isChecked=false
+            toast("请先填写有效的设备地址和用户名")
+            return
+        }
+        if(password.text.isEmpty()){credentialStore.clear();return}
+        try {
+            credentialStore.save(RememberedCredentials.Entry(origin,username,password.text.toString()))
+            getPreferences(0).edit().putString("target",target.text.toString().trim().trimEnd('/')).apply()
+        } catch(_:Exception){
+            rememberPassword.isChecked=false
+            toast("密码未保存：本机加密存储不可用")
+        }
+    }
     private fun prepareOta() {
         if(busy||closed) return toast("当前有操作正在执行")
         val uri=selectedFirmware ?: return toast("请先选择解压后的固件文件")
@@ -114,6 +172,7 @@ class MainActivity : Activity() {
             base=address
             auth=if(user.text.isNotEmpty()) android.util.Base64.encodeToString((user.text.toString()+":"+password.text.toString()).toByteArray(Charsets.UTF_8),android.util.Base64.NO_WRAP) else ""
         } catch(e:Exception){return toast("请输入 G3 的局域网 IPv4 地址")}
+        saveRemembered()
         stopPoll()
         busy=true;otaStart.isEnabled=false;otaProgress.progress=0
         val oldOrientation=requestedOrientation
@@ -151,7 +210,7 @@ class MainActivity : Activity() {
     }
     private fun toast(s:String) { Toast.makeText(this,s,Toast.LENGTH_SHORT).show() }
     private fun stopPoll() { polling=false; handler.removeCallbacks(pollTask); poll.text="开始只读轮询" }
-    override fun onStop() { stopPoll(); super.onStop() }
+    override fun onStop() { saveRemembered(); stopPoll(); super.onStop() }
     override fun onDestroy() { closed=true; worker.shutdownNow(); super.onDestroy() }
     private fun append(s:String) { log.append(s).append("\n"); if(log.length>1000000) log.delete(0,log.length-1000000); output.text=log.toString() }
     private fun submit(all:Boolean) {
@@ -166,6 +225,7 @@ class MainActivity : Activity() {
             getPreferences(0).edit().putString("target",base).apply()
             if(all) reads.filterNot { it in sensitiveReads }.map { Request(base,it,JSONObject(),auth) } else listOf(Request(base,cmd,JSONObject(params.text.toString().ifBlank{"{}"}),auth))
         } catch(e:Exception) { stopPoll(); toast("地址或 JSON 参数无效"); return }
+        saveRemembered()
         if(polling && reqs.any { it.action !in reads }) { stopPoll(); return }
         if(reqs.any { it.action !in reads }) {
             AlertDialog.Builder(this).setTitle("确认执行非只读命令").setMessage(reqs.first().action).setNegativeButton("取消",null).setPositiveButton("执行"){_,_-> execute(reqs)}.show()
