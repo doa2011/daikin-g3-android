@@ -35,6 +35,13 @@ class MainActivity : Activity() {
     private var busy = false
     private var polling = false
     private var closed = false
+    private val pollTask = Runnable { if(polling) submit(false) }
+    private var selectedFirmware: android.net.Uri? = null
+    private lateinit var otaFile: TextView
+    private lateinit var otaTarget: Spinner
+    private lateinit var allowUnsigned: CheckBox
+    private lateinit var otaProgress: ProgressBar
+    private lateinit var otaStart: Button
     private val log = StringBuilder()
     private data class Request(val url: String,val action: String,val params: JSONObject,val auth: String)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -50,8 +57,23 @@ class MainActivity : Activity() {
         label("命令（可手动输入）")
         action=AutoCompleteTextView(this).apply { setAdapter(ArrayAdapter(this@MainActivity,android.R.layout.simple_dropdown_item_1line,reads)); threshold=0; setText("status.get"); setOnClickListener { showDropDown() }; root.addView(this) }
         params=field("JSON 参数","{}").apply { setSingleLine(false); minLines=2 }
-        user=field("用户名（可选）")
+        user=field("用户名（可选）","admin")
         password=field("密码（不保存）").apply { inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        label("本地固件升级（社区 G3，保持外部供电）")
+        otaTarget=Spinner(this).apply {
+            adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,listOf("ESP32 签名固件","ESP32 未签名 OTA RAW","屏幕 MCU 应用固件"))
+            root.addView(this)
+        }
+        allowUnsigned=CheckBox(this).apply { text="允许未签名 ESP32 固件（仅 RAW 模式）";root.addView(this) }
+        otaFile=TextView(this).apply { text="尚未选择文件（请先解压 ZIP）";root.addView(this) }
+        button("选择本地固件") {
+            if(busy) toast("当前有操作正在执行") else startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE);type="*/*"
+            },740)
+        }
+        otaProgress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply { max=100;root.addView(this) }
+        otaStart=button("开始本地升级") { prepareOta() }
+        label("上传进度只代表已发送字节，最终结果以设备应答及启动校验为准")
         button("发送命令") { submit(false) }
         button("全部诊断（不含敏感配置）") { submit(true) }
         interval=Spinner(this).apply { adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,listOf("1 秒","2 秒","5 秒","10 秒","30 秒")); setSelection(1); root.addView(this) }
@@ -62,13 +84,78 @@ class MainActivity : Activity() {
         label("返回结果")
         output=TextView(this).apply { typeface=Typeface.MONOSPACE; textSize=13f; setTextIsSelectable(true); root.addView(this) }
     }
+    @Deprecated("Android Activity result API")
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
+        super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode==740 && resultCode==RESULT_OK){
+            selectedFirmware=data?.data
+            otaFile.text=selectedFirmware?.let { uri ->
+                contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use { c ->
+                    if(c.moveToFirst()) c.getString(0) else null
+                } ?: uri.lastPathSegment
+            } ?: "尚未选择文件"
+            otaProgress.progress=0
+        }
+    }
+    private fun prepareOta() {
+        if(busy||closed) return toast("当前有操作正在执行")
+        val uri=selectedFirmware ?: return toast("请先选择解压后的固件文件")
+        val kind=G3OtaImage.Kind.values()[otaTarget.selectedItemPosition]
+        val allow=allowUnsigned.isChecked
+        if(kind==G3OtaImage.Kind.ESP_RAW && !allow) return toast("请主动勾选允许未签名固件")
+        val base:String
+        val auth:String
+        try {
+            var address=target.text.toString().trim().trimEnd('/')
+            if(!address.contains("://")) address="http://"+address
+            val u=URL(address);val p=u.host.split(".").map { it.toInt() }
+            require(u.protocol=="http" && u.userInfo==null && u.query==null && u.ref==null && u.path.isEmpty() && u.port in listOf(-1,80))
+            require(p.size==4 && p.all{it in 0..255} && (p[0]==10 || p[0]==192&&p[1]==168 || p[0]==172&&p[1] in 16..31))
+            base=address
+            auth=if(user.text.isNotEmpty()) android.util.Base64.encodeToString((user.text.toString()+":"+password.text.toString()).toByteArray(Charsets.UTF_8),android.util.Base64.NO_WRAP) else ""
+        } catch(e:Exception){return toast("请输入 G3 的局域网 IPv4 地址")}
+        stopPoll()
+        busy=true;otaStart.isEnabled=false;otaProgress.progress=0
+        val oldOrientation=requestedOrientation
+        requestedOrientation=android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        fun finish(){busy=false;otaStart.isEnabled=true;requestedOrientation=oldOrientation;window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)}
+        worker.execute {
+            try {
+                val bytes=contentResolver.openInputStream(uri)?.use { input ->
+                    val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192)
+                    while(true){val n=input.read(buffer);if(n<0)break;require(out.size()+n<=G3OtaImage.MAX_BYTES){"文件太大，请选择 OTA 应用镜像而不是全量或 ZIP"};out.write(buffer,0,n)}
+                    out.toByteArray()
+                } ?: error("不能打开固件文件")
+                G3OtaImage.validate(bytes,kind,allow)
+                val sha=G3OtaImage.digest(bytes)
+                handler.post {
+                    if(closed)return@post
+                    val dialog=AlertDialog.Builder(this).setTitle("确认本地固件升级")
+                        .setMessage("目标："+base+"\n类型："+kind+"\n大小："+bytes.size+" 字节\nSHA256："+sha+"\n保持外部供电。升级期间不要断电或关闭 App。")
+                        .setNegativeButton("取消"){_,_->finish()}
+                        .setPositiveButton("确认升级"){_,_->
+                            append("========== 本地固件升级 · "+kind+" ==========")
+                            worker.execute {
+                                try {
+                                    G3LocalOta(base,auth,{s->handler.post{if(!closed)append(s)}},{p->handler.post{if(!closed)otaProgress.progress=p}}).install(bytes,kind,allow)
+                                } catch(e:Exception){handler.post{if(!closed)append("未确认完成："+e.message+"；不要盲目重试，先查询状态")}}
+                                finally{handler.post{if(!closed)finish()}}
+                            }
+                        }.create()
+                    dialog.setOnCancelListener{finish()}
+                    dialog.show()
+                }
+            } catch(e:Exception){handler.post{if(!closed){append("固件检查失败："+e.message);finish()}}}
+        }
+    }
     private fun toast(s:String) { Toast.makeText(this,s,Toast.LENGTH_SHORT).show() }
-    private fun stopPoll() { polling=false; handler.removeCallbacksAndMessages(null); poll.text="开始只读轮询" }
+    private fun stopPoll() { polling=false; handler.removeCallbacks(pollTask); poll.text="开始只读轮询" }
     override fun onStop() { stopPoll(); super.onStop() }
     override fun onDestroy() { closed=true; worker.shutdownNow(); super.onDestroy() }
     private fun append(s:String) { log.append(s).append("\n"); if(log.length>1000000) log.delete(0,log.length-1000000); output.text=log.toString() }
     private fun submit(all:Boolean) {
-        if(busy) { if(polling) handler.postDelayed({submit(false)},500); return }
+        if(busy) { if(polling) handler.postDelayed(pollTask,500); return }
         val reqs=try {
             var base=target.text.toString().trim().trimEnd('/')
             if(!base.contains("://")) base="http://"+base
@@ -92,7 +179,7 @@ class MainActivity : Activity() {
                 val result=try { call(r) } catch(e:Exception) { "ERROR: "+e.toString() }
                 handler.post { if(!closed) append("========== "+r.action+" · "+java.text.SimpleDateFormat("HH:mm:ss.SSS",java.util.Locale.US).format(java.util.Date())+" ==========\n"+result) }
             }
-            handler.post { busy=false; if(!closed && polling) handler.postDelayed({submit(false)},listOf(1000L,2000L,5000L,10000L,30000L)[interval.selectedItemPosition]) }
+            handler.post { busy=false; if(!closed && polling) handler.postDelayed(pollTask,listOf(1000L,2000L,5000L,10000L,30000L)[interval.selectedItemPosition]) }
         }
     }
     private fun pack(p:MessagePacker,v:Any?) {
